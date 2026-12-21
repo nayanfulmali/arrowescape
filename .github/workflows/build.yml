@@ -43,7 +43,7 @@ jobs:
             -keystore $HOME/debug.keystore -storepass android \
             -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
           mkdir -p ~/.config/godot
-          cat > ~/.config/godot/editor_settings-${GODOT_VERSION}.tres <<EOF
+          cat > ~/.config/godot/editor_settings-4.3.tres <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
@@ -53,12 +53,29 @@ jobs:
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
+          cp ~/.config/godot/editor_settings-4.3.tres ~/.config/godot/editor_settings-4.tres
+
+      - name: Check configuration
+        run: |
+          echo "--- settings ---"
+          cat ~/.config/godot/editor_settings-4.3.tres
+          echo "--- keystore ---"
+          ls -la $HOME/debug.keystore
+          echo "--- java ---"
+          ls $JAVA_HOME/bin | head -5
+          echo "--- sdk ---"
+          ls $ANDROID_HOME
+          ls $ANDROID_HOME/build-tools
+          ls $ANDROID_HOME/platforms
+          ls $ANDROID_HOME/cmdline-tools
+          echo "--- templates ---"
+          ls ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable | head -30
 
       - name: Import project and export APK
         run: |
           mkdir -p build
           godot --headless --import || true
-          godot --headless --export-debug "Android" build/ArrowEscape-debug.apk
+          godot --headless --verbose --export-debug "Android" build/ArrowEscape-debug.apk
           ls -la build
 
       - uses: actions/upload-artifact@v4
