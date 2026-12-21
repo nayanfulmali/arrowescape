@@ -24,10 +24,14 @@ static func _ray(c: Vector2i, d: int, n: int) -> Array:
 
 
 static func generate(level: int) -> Dictionary:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 7919 * level + 13
 	var n := grid_size(level)
 	var fill := clampf(0.55 + level * 0.01, 0.55, 0.8)
+	return build(7919 * level + 13, n, fill)
+
+
+static func build(seed_val: int, n: int, fill: float) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
 	var target := int(n * n * fill)
 	var arrows := {}
 	var covered := {}
