@@ -30,8 +30,6 @@ const MAX_LIVES := 3
 const HINTS_PER_LEVEL := 3
 const ERASERS_PER_LEVEL := 1
 const PER_PAGE := 25
-const DAILY_W := 9
-const DAILY_H := 12
 const SLIDE_SPEED := 28.0
 const SAVE_PATH := "user://progress.cfg"
 
@@ -66,6 +64,17 @@ var hint_idx: int = -1
 var hint_time: float = 0.0
 var overlay_time: float = 0.0
 var confetti: Array = []
+var shape_name: String = ""
+
+# --- zoom / pan / touch ---
+var zoom: float = 1.0
+var pan: Vector2 = Vector2.ZERO
+var touches: Dictionary = {}      # finger index -> {pos, start, moved}
+var pinch_dist: float = 0.0
+var pinch_zoom: float = 1.0
+var gesture_used: bool = false
+var _dirty: bool = true
+var _was_anim: bool = false
 
 # --- layout / input ---
 var cell_size: float = 60.0
@@ -94,6 +103,9 @@ func _notification(what: int) -> void:
 			get_tree().quit()
 		else:
 			screen = "menu"
+		_dirty = true
+	elif what == NOTIFICATION_WM_SIZE_CHANGED:
+		_dirty = true
 
 
 # ------------------------------------------------------------------ audio / haptics
@@ -156,6 +168,11 @@ func _valid_streak() -> int:
 func _setup(data: Dictionary) -> void:
 	grid_w = data["w"]
 	grid_h = data["h"]
+	shape_name = String(data.get("name", ""))
+	zoom = 1.0
+	pan = Vector2.ZERO
+	touches.clear()
+	gesture_used = false
 	snakes.clear()
 	cell_owner.clear()
 	var src: Array = data["snakes"]
@@ -192,7 +209,8 @@ func _start_daily() -> void:
 	mode = "daily"
 	var d: Dictionary = Time.get_datetime_dict_from_system(false)
 	var seed_val: int = int(d["year"]) * 10000 + int(d["month"]) * 100 + int(d["day"])
-	_setup(LevelGen.build(seed_val, DAILY_W, DAILY_H, 0.72, 12))
+	var day_index: int = floori(float(_local_unix()) / 86400.0)
+	_setup(LevelGen.generate_daily(seed_val, day_index))
 
 
 func _restart() -> void:
@@ -289,6 +307,7 @@ func _launch(i: int, fade: bool) -> void:
 		"len": n,
 		"t": 0.0,
 		"end": float(n + rl) + 1.0,
+		"speed": maxf(SLIDE_SPEED, (float(n + rl) + 1.0) / 0.45),
 		"col": s["col"],
 		"fade": fade,
 		"alpha": 1.0,
@@ -326,9 +345,100 @@ func _spawn_confetti() -> void:
 
 # ------------------------------------------------------------------ input
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		_tap(get_local_mouse_position())
+func _input(event: InputEvent) -> void:
+	_dirty = true
+	if event is InputEventScreenTouch:
+		var idx: int = event.index
+		if event.pressed:
+			touches[idx] = {"pos": event.position, "start": event.position, "moved": false}
+			if touches.size() == 2:
+				var ps: Array = touches.values()
+				var a: Vector2 = ps[0]["pos"]
+				var b: Vector2 = ps[1]["pos"]
+				pinch_dist = maxf(a.distance_to(b), 1.0)
+				pinch_zoom = zoom
+				gesture_used = true
+			elif touches.size() == 1:
+				gesture_used = false
+		else:
+			if touches.has(idx):
+				var t: Dictionary = touches[idx]
+				var was_single: bool = touches.size() == 1
+				touches.erase(idx)
+				if was_single and not bool(t["moved"]) and not gesture_used:
+					_tap(event.position)
+				if touches.is_empty():
+					gesture_used = false
+	elif event is InputEventScreenDrag:
+		var di: int = event.index
+		if not touches.has(di):
+			return
+		var td: Dictionary = touches[di]
+		td["pos"] = event.position
+		if touches.size() == 1:
+			var start: Vector2 = td["start"]
+			if not bool(td["moved"]) and event.position.distance_to(start) > 14.0:
+				td["moved"] = true
+			if bool(td["moved"]) and _can_zoom() and zoom > 1.001:
+				pan += event.relative
+				_clamp_pan()
+		elif touches.size() >= 2 and _can_zoom():
+			var ps2: Array = touches.values()
+			var a2: Vector2 = ps2[0]["pos"]
+			var b2: Vector2 = ps2[1]["pos"]
+			var d2: float = maxf(a2.distance_to(b2), 1.0)
+			_set_zoom(pinch_zoom * d2 / pinch_dist, (a2 + b2) * 0.5)
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP and _can_zoom():
+			_set_zoom(zoom * 1.15, event.position)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and _can_zoom():
+			_set_zoom(zoom / 1.15, event.position)
+
+
+func _can_zoom() -> bool:
+	return screen == "play" and state == "play"
+
+
+func _play_area(vp: Vector2) -> Rect2:
+	return Rect2(0.0, 200.0, vp.x, vp.y - 400.0)
+
+
+func _fit_cell(vp: Vector2) -> float:
+	var area: Rect2 = _play_area(vp)
+	return minf(minf((area.size.x - 24.0) / float(grid_w), (area.size.y - 16.0) / float(grid_h)), 72.0)
+
+
+func _origin_for(vp: Vector2, cs: float, p: Vector2) -> Vector2:
+	var area: Rect2 = _play_area(vp)
+	var size := Vector2(float(grid_w), float(grid_h)) * cs
+	return area.position + (area.size - size) * 0.5 + p
+
+
+func _set_zoom(new_zoom: float, focus: Vector2) -> void:
+	var vp: Vector2 = get_viewport_rect().size
+	var base: float = _fit_cell(vp)
+	var nz: float = clampf(new_zoom, 1.0, 6.0)
+	var old_cs: float = base * zoom
+	var u: Vector2 = (focus - _origin_for(vp, old_cs, pan)) / old_cs
+	var new_cs: float = base * nz
+	var origin: Vector2 = focus - u * new_cs
+	zoom = nz
+	pan = origin - _origin_for(vp, new_cs, Vector2.ZERO)
+	_clamp_pan()
+
+
+func _clamp_pan() -> void:
+	if zoom <= 1.001:
+		zoom = 1.0
+		pan = Vector2.ZERO
+		return
+	var vp: Vector2 = get_viewport_rect().size
+	var area: Rect2 = _play_area(vp)
+	var cs: float = _fit_cell(vp) * zoom
+	var lim_x: float = maxf(0.0, (cs * float(grid_w) - area.size.x) * 0.5) + 60.0
+	var lim_y: float = maxf(0.0, (cs * float(grid_h) - area.size.y) * 0.5) + 60.0
+	pan.x = clampf(pan.x, -lim_x, lim_x)
+	pan.y = clampf(pan.y, -lim_y, lim_y)
 
 
 func _tap(pos: Vector2) -> void:
@@ -371,6 +481,12 @@ func _on_button(id: String) -> void:
 		"eraser":
 			if erasers_left > 0 and state == "play":
 				eraser_mode = not eraser_mode
+		"zoom_in":
+			var vp1: Vector2 = get_viewport_rect().size
+			_set_zoom(zoom * 1.6, _play_area(vp1).get_center())
+		"zoom_out":
+			var vp2: Vector2 = get_viewport_rect().size
+			_set_zoom(zoom / 1.6, _play_area(vp2).get_center())
 		"plus_heart":
 			if state == "play":
 				_reward_heart()
@@ -394,9 +510,10 @@ func _pick_snake(pos: Vector2) -> int:
 	var bx: int = floori(local.x)
 	var by: int = floori(local.y)
 	var best: int = -1
-	var best_d: float = 0.62
-	for dy in range(-1, 2):
-		for dx in range(-1, 2):
+	var best_d: float = maxf(0.62, 22.0 / cell_size)
+	var reach: int = ceili(best_d)
+	for dy in range(-reach, reach + 1):
+		for dx in range(-reach, reach + 1):
 			var c := Vector2i(bx + dx, by + dy)
 			if cell_owner.has(c):
 				var d: float = local.distance_to(Vector2(c) + Vector2(0.5, 0.5))
@@ -434,12 +551,13 @@ func _tap_board(pos: Vector2) -> void:
 
 func _process(delta: float) -> void:
 	_time += delta
+	var anim: bool = flying.size() > 0 or shakes.size() > 0 or hint_time > 0.0 or (screen == "play" and state != "play")
 	for f in flying:
 		var fd: Dictionary = f
 		if fd["fade"]:
 			fd["alpha"] = float(fd["alpha"]) - delta * 3.0
 		else:
-			fd["t"] = float(fd["t"]) + delta * SLIDE_SPEED
+			fd["t"] = float(fd["t"]) + delta * float(fd["speed"])
 	flying = flying.filter(func(f: Dictionary) -> bool: return float(f["alpha"]) > 0.0 and float(f["t"]) < float(f["end"]))
 	for k in shakes.keys():
 		shakes[k] = float(shakes[k]) - delta
@@ -461,7 +579,10 @@ func _process(delta: float) -> void:
 				pos.y = -20.0
 			p["pos"] = pos
 			p["rot"] = float(p["rot"]) + float(p["rotv"]) * delta
-	queue_redraw()
+	if anim or _was_anim or _dirty:
+		queue_redraw()
+		_dirty = false
+	_was_anim = anim
 
 
 # ------------------------------------------------------------------ draw helpers
@@ -525,7 +646,23 @@ func _heart(c: Vector2, r: float, col: Color) -> void:
 	draw_colored_polygon(tri, col)
 
 
-func _snake_line(pts: PackedVector2Array, col: Color, w: float, cs: float, head: bool) -> void:
+func _compress(pts: PackedVector2Array) -> PackedVector2Array:
+	var n: int = pts.size()
+	if n < 3:
+		return pts
+	var out := PackedVector2Array()
+	out.append(pts[0])
+	for i in range(1, n - 1):
+		var a: Vector2 = pts[i] - pts[i - 1]
+		var b: Vector2 = pts[i + 1] - pts[i]
+		if absf(a.cross(b)) > 0.02 * maxf(a.length() * b.length(), 0.0001) or a.dot(b) < 0.0:
+			out.append(pts[i])
+	out.append(pts[n - 1])
+	return out
+
+
+func _snake_line(raw: PackedVector2Array, col: Color, w: float, cs: float, head: bool) -> void:
+	var pts: PackedVector2Array = _compress(raw)
 	var n: int = pts.size()
 	if n < 2:
 		return
@@ -717,44 +854,19 @@ func _draw_daily(vp: Vector2) -> void:
 
 
 func _draw_play(vp: Vector2) -> void:
-	# layout
-	var top: float = 205.0
-	var bottom: float = vp.y - 190.0
-	var avail_w: float = vp.x - 24.0
-	var avail_h: float = bottom - top
-	cell_size = minf(minf(avail_w / float(grid_w), avail_h / float(grid_h)), 72.0)
-	var bw: float = cell_size * float(grid_w)
-	var bh: float = cell_size * float(grid_h)
-	board_pos = Vector2((vp.x - bw) * 0.5, top + (avail_h - bh) * 0.5)
+	# layout (zoom + pan around the fitted board)
+	var base_cs: float = _fit_cell(vp)
+	cell_size = base_cs * zoom
+	board_pos = _origin_for(vp, cell_size, pan)
 
-	# header
-	_back_button(Vector2(62.0, 70.0))
-	var title: String = "Level %d" % level if mode == "level" else "Daily Challenge"
-	_txt(title, vp.x * 0.5, 84.0, 46, INK)
-	_chip(Rect2(30.0, 122.0, 150.0, 48.0), "Left: %d" % alive_count, CHIP, INK, 26)
-	_chip(Rect2(vp.x - 180.0, 122.0, 150.0, 48.0), _difficulty_text(), CHIP, BLUE, 26)
-	var hx: float = vp.x * 0.5 - 78.0
-	for i in range(MAX_LIVES):
-		var hc: Color = RED if i < lives else RED_SOFT
-		_heart(Vector2(hx + float(i) * 52.0, 144.0), 18.0, hc)
-	var plus_c := Vector2(hx + 3.0 * 52.0 + 2.0, 146.0)
-	var can_plus: bool = lives < MAX_LIVES and state == "play"
-	draw_circle(plus_c, 22.0, BLUE if can_plus else GREY)
-	draw_line(plus_c + Vector2(-9, 0), plus_c + Vector2(9, 0), Color.WHITE, 4.0, true)
-	draw_line(plus_c + Vector2(0, -9), plus_c + Vector2(0, 9), Color.WHITE, 4.0, true)
-	if can_plus:
-		draw_circle(plus_c + Vector2(16, -16), 10.0, AMBER)
-		var tri := PackedVector2Array([plus_c + Vector2(13, -21), plus_c + Vector2(13, -11), plus_c + Vector2(21, -16)])
-		draw_colored_polygon(tri, Color.WHITE)
-	buttons.append({"id": "plus_heart", "rect": Rect2(plus_c - Vector2(30, 30), Vector2(60, 60))})
-
-	# board dots
-	for y in range(grid_h):
-		for x in range(grid_w):
-			draw_circle(board_pos + (Vector2(x, y) + Vector2(0.5, 0.5)) * cell_size, 2.5, DOT)
+	# board dots (only when cells are big enough to matter)
+	if cell_size >= 30.0:
+		for y in range(grid_h):
+			for x in range(grid_w):
+				draw_circle(board_pos + (Vector2(x, y) + Vector2(0.5, 0.5)) * cell_size, 2.5, DOT)
 
 	# snakes on the board
-	var lw: float = cell_size * 0.24
+	var lw: float = clampf(cell_size * 0.14, 2.2, 16.0)
 	for i in range(snakes.size()):
 		var s: Dictionary = snakes[i]
 		if not s["alive"]:
@@ -786,6 +898,37 @@ func _draw_play(vp: Vector2) -> void:
 		else:
 			_snake_line(_window_px(fd), fc, lw, cell_size, true)
 
+	# hide anything the zoomed board spills outside its area
+	draw_rect(Rect2(0.0, 0.0, vp.x, 200.0), BG)
+	draw_rect(Rect2(0.0, vp.y - 200.0, vp.x, 200.0), BG)
+
+	# zoom buttons
+	_zoom_button("zoom_out", Vector2(vp.x - 52.0, vp.y - 262.0), false)
+	_zoom_button("zoom_in", Vector2(vp.x - 52.0, vp.y - 332.0), true)
+	if zoom > 1.001:
+		_txt("%d%%" % roundi(zoom * 100.0), vp.x - 52.0, vp.y - 220.0, 22, MUTED, 90.0)
+
+	# header
+	_back_button(Vector2(62.0, 70.0))
+	var title: String = "Level %d" % level if mode == "level" else "Daily Challenge"
+	_txt(title, vp.x * 0.5, 84.0, 46, INK)
+	_chip(Rect2(30.0, 122.0, 150.0, 48.0), "Left: %d" % alive_count, CHIP, INK, 26)
+	_chip(Rect2(vp.x - 180.0, 122.0, 150.0, 48.0), _difficulty_text(), CHIP, BLUE, 26)
+	var hx: float = vp.x * 0.5 - 78.0
+	for i in range(MAX_LIVES):
+		var hc: Color = RED if i < lives else RED_SOFT
+		_heart(Vector2(hx + float(i) * 52.0, 144.0), 18.0, hc)
+	var plus_c := Vector2(hx + 3.0 * 52.0 + 2.0, 146.0)
+	var can_plus: bool = lives < MAX_LIVES and state == "play"
+	draw_circle(plus_c, 22.0, BLUE if can_plus else GREY)
+	draw_line(plus_c + Vector2(-9, 0), plus_c + Vector2(9, 0), Color.WHITE, 4.0, true)
+	draw_line(plus_c + Vector2(0, -9), plus_c + Vector2(0, 9), Color.WHITE, 4.0, true)
+	if can_plus:
+		draw_circle(plus_c + Vector2(16, -16), 10.0, AMBER)
+		var tri := PackedVector2Array([plus_c + Vector2(13, -21), plus_c + Vector2(13, -11), plus_c + Vector2(21, -16)])
+		draw_colored_polygon(tri, Color.WHITE)
+	buttons.append({"id": "plus_heart", "rect": Rect2(plus_c - Vector2(30, 30), Vector2(60, 60))})
+
 	# bottom buttons
 	var by: float = vp.y - 96.0
 	if eraser_mode:
@@ -802,6 +945,15 @@ func _draw_play(vp: Vector2) -> void:
 				_draw_win(vp)
 			else:
 				_draw_lose(vp)
+
+
+func _zoom_button(id: String, c: Vector2, plus: bool) -> void:
+	var r: float = 28.0
+	_panel(Rect2(c - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), Color(1, 1, 1, 0.92), int(r), true)
+	draw_line(c + Vector2(-10, 0), c + Vector2(10, 0), BLUE, 4.0, true)
+	if plus:
+		draw_line(c + Vector2(0, -10), c + Vector2(0, 10), BLUE, 4.0, true)
+	buttons.append({"id": id, "rect": Rect2(c - Vector2(r + 6.0, r + 6.0), Vector2((r + 6.0) * 2.0, (r + 6.0) * 2.0))})
 
 
 func _round_button(id: String, c: Vector2, icon: String, count: int, active: bool) -> void:
@@ -844,7 +996,7 @@ func _draw_thumb(area: Rect2) -> void:
 			var cc: Vector2i = c
 			pts.append(origin + (Vector2(cc) + Vector2(0.5, 0.5)) * ts)
 		var col: Color = sd["col"]
-		_snake_line(pts, col, ts * 0.26, ts, true)
+		_snake_line(pts, col, maxf(1.6, ts * 0.14), ts, true)
 
 
 func _draw_win(vp: Vector2) -> void:
@@ -868,6 +1020,8 @@ func _draw_win(vp: Vector2) -> void:
 	var rise: float = (1.0 - a) * 40.0
 	_txt("Level complete!", vp.x * 0.5, vp.y * 0.20 + rise, 70, Color.WHITE)
 	var sub: String = "%d arrows cleared - %d heart%s left" % [snakes.size(), lives, "" if lives == 1 else "s"]
+	if shape_name != "":
+		_txt("It was a %s!" % shape_name, vp.x * 0.5, vp.y * 0.20 + 100.0, 34, Color("#fde68a"))
 	_txt(sub, vp.x * 0.5, vp.y * 0.20 + 56.0 + rise, 30, Color(1, 1, 1, 0.85))
 
 	var card := Rect2(vp.x * 0.5 - 210.0, vp.y * 0.28 + rise, 420.0, 470.0)
