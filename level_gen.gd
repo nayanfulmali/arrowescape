@@ -12,32 +12,38 @@ static func shape_name(level: int) -> String:
 	return names[(level - 1) % names.size()]
 
 
+## Odd "laps" through the shape list use the mirrored silhouette, so no two levels look alike.
+static func shape_flip(level: int) -> bool:
+	var names: Array[String] = Shapes.NAMES
+	return (int((level - 1) / float(names.size())) % 2) == 1
+
+
 static func dim_for(level: int) -> int:
-	return clampi(6 + int(level * 1.1), 6, 36)
+	return clampi(6 + int(level * 0.9), 6, 46)
 
 
 ## Returns {"w", "h", "snakes": [{"cells": Array, "dir": int}], "name": String}
 static func generate(level: int) -> Dictionary:
-	var fill: float = clampf(0.66 + level * 0.008, 0.66, 0.86)
-	var max_len: int = clampi(6 + level, 6, 60)
-	var min_len: int = mini(6, 3 + int(level / 4.0))
-	return build_shape(7919 * level + 13, shape_name(level), dim_for(level), fill, min_len, max_len)
+	var fill: float = clampf(0.70 + level * 0.006, 0.70, 0.88)
+	var max_len: int = clampi(10 + int(level * 0.6), 10, 34)
+	var min_len: int = mini(4, 2 + int(level / 6.0))
+	return build_shape(7919 * level + 13, shape_name(level), dim_for(level), fill, min_len, max_len, shape_flip(level))
 
 
 static func generate_daily(seed_val: int, day_index: int) -> Dictionary:
 	var names: Array[String] = Shapes.NAMES
-	return build_shape(seed_val, names[day_index % names.size()], 24, 0.78, 5, 40)
+	return build_shape(seed_val, names[day_index % names.size()], 30, 0.86, 3, 26, (int(day_index / float(names.size())) % 2) == 1)
 
 
-static func build_shape(seed_val: int, shape: String, dim: int, fill: float, min_len: int, max_len: int) -> Dictionary:
-	var m: Dictionary = make_mask(shape, dim)
-	var res: Dictionary = build(seed_val, int(m["w"]), int(m["h"]), m["mask"], fill, min_len, max_len, 0.65)
+static func build_shape(seed_val: int, shape: String, dim: int, fill: float, min_len: int, max_len: int, flip: bool = false) -> Dictionary:
+	var m: Dictionary = make_mask(shape, dim, flip)
+	var res: Dictionary = build(seed_val, int(m["w"]), int(m["h"]), m["mask"], fill, min_len, max_len, 0.65, 10)
 	res["name"] = shape
 	return res
 
 
 ## Scales the baked silhouette so its longest side is `dim` cells.
-static func make_mask(shape: String, dim: int) -> Dictionary:
+static func make_mask(shape: String, dim: int, flip: bool = false) -> Dictionary:
 	var src: Array = Shapes.DATA[shape]
 	var sh: int = src.size()
 	var sw: int = String(src[0]).length()
@@ -60,6 +66,10 @@ static func make_mask(shape: String, dim: int) -> Dictionary:
 					if row[x] == "#":
 						hit += 1
 			if tot > 0 and hit * 2 >= tot:
+				mask[Vector2i(tw - 1 - tx if flip else tx, ty)] = true
+	if mask.is_empty():
+		for ty in range(th):
+			for tx in range(tw):
 				mask[Vector2i(tx, ty)] = true
 	return {"w": tw, "h": th, "mask": mask}
 
@@ -120,7 +130,7 @@ static func _try_snake(rng: RandomNumberGenerator, start: Vector2i, w: int, h: i
 	return {"cells": cells, "dir": d, "ray": r, "blocked": blocked}
 
 
-static func build(seed_val: int, w: int, h: int, mask: Dictionary, fill: float, min_len: int, max_len: int, keep: float) -> Dictionary:
+static func build(seed_val: int, w: int, h: int, mask: Dictionary, fill: float, min_len: int, max_len: int, keep: float, tries: int = 8) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
 	var mask_cells: Array = mask.keys()
@@ -133,7 +143,7 @@ static func build(seed_val: int, w: int, h: int, mask: Dictionary, fill: float, 
 	while filled < target and fails < 400:
 		var best: Dictionary = {}
 		var best_score: float = 1.0e9
-		for _i in range(6):
+		for _i in range(tries):
 			var st: Vector2i = mask_cells[rng.randi_range(0, mask_cells.size() - 1)]
 			var c: Dictionary = _try_snake(rng, st, w, h, min_len, max_len, keep, mask, occ, cov)
 			if c.is_empty():

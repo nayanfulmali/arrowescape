@@ -179,7 +179,7 @@ func _setup(data: Dictionary) -> void:
 	for i in range(src.size()):
 		var sd: Dictionary = src[i]
 		var cells: Array = sd["cells"]
-		var col: Color = PALETTE[i % PALETTE.size()]
+		var col: Color = INK
 		snakes.append({"cells": cells, "dir": int(sd["dir"]), "col": col, "alive": true})
 		for c in cells:
 			cell_owner[c] = i
@@ -481,12 +481,6 @@ func _on_button(id: String) -> void:
 		"eraser":
 			if erasers_left > 0 and state == "play":
 				eraser_mode = not eraser_mode
-		"zoom_in":
-			var vp1: Vector2 = get_viewport_rect().size
-			_set_zoom(zoom * 1.6, _play_area(vp1).get_center())
-		"zoom_out":
-			var vp2: Vector2 = get_viewport_rect().size
-			_set_zoom(zoom / 1.6, _play_area(vp2).get_center())
 		"plus_heart":
 			if state == "play":
 				_reward_heart()
@@ -510,7 +504,7 @@ func _pick_snake(pos: Vector2) -> int:
 	var bx: int = floori(local.x)
 	var by: int = floori(local.y)
 	var best: int = -1
-	var best_d: float = maxf(0.62, 22.0 / cell_size)
+	var best_d: float = maxf(0.62, 16.0 / cell_size)
 	var reach: int = ceili(best_d)
 	for dy in range(-reach, reach + 1):
 		for dx in range(-reach, reach + 1):
@@ -902,12 +896,6 @@ func _draw_play(vp: Vector2) -> void:
 	draw_rect(Rect2(0.0, 0.0, vp.x, 200.0), BG)
 	draw_rect(Rect2(0.0, vp.y - 200.0, vp.x, 200.0), BG)
 
-	# zoom buttons
-	_zoom_button("zoom_out", Vector2(vp.x - 52.0, vp.y - 262.0), false)
-	_zoom_button("zoom_in", Vector2(vp.x - 52.0, vp.y - 332.0), true)
-	if zoom > 1.001:
-		_txt("%d%%" % roundi(zoom * 100.0), vp.x - 52.0, vp.y - 220.0, 22, MUTED, 90.0)
-
 	# header
 	_back_button(Vector2(62.0, 70.0))
 	var title: String = "Level %d" % level if mode == "level" else "Daily Challenge"
@@ -945,15 +933,6 @@ func _draw_play(vp: Vector2) -> void:
 				_draw_win(vp)
 			else:
 				_draw_lose(vp)
-
-
-func _zoom_button(id: String, c: Vector2, plus: bool) -> void:
-	var r: float = 28.0
-	_panel(Rect2(c - Vector2(r, r), Vector2(r * 2.0, r * 2.0)), Color(1, 1, 1, 0.92), int(r), true)
-	draw_line(c + Vector2(-10, 0), c + Vector2(10, 0), BLUE, 4.0, true)
-	if plus:
-		draw_line(c + Vector2(0, -10), c + Vector2(0, 10), BLUE, 4.0, true)
-	buttons.append({"id": id, "rect": Rect2(c - Vector2(r + 6.0, r + 6.0), Vector2((r + 6.0) * 2.0, (r + 6.0) * 2.0))})
 
 
 func _round_button(id: String, c: Vector2, icon: String, count: int, active: bool) -> void:
